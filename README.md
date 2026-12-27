@@ -39,7 +39,7 @@ index directly.
 
 | Tool | What it does |
 | --- | --- |
-| `tb_search(query, since, until, from_addr, to_addr, account, folder, limit)` | Full-text + header + date search, newest first |
+| `tb_search(query, since, until, from_addr, to_addr, account, folder, limit, count_only)` | Full-text, header and date search. Use the exact account username from `tb_folders`. Set `count_only=true` for a total without message fields. |
 | `tb_recent_by_address(email_or_domain, limit)` | Every message to/from a contact or domain |
 | `tb_thread(conversation_id, body_chars)` | A full conversation, oldest first |
 | `tb_get_message(message_id, body_chars)` | One message with its complete body |

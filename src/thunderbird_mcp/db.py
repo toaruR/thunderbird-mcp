@@ -15,12 +15,14 @@ Relevant schema:
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import urllib.parse
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 
-from thunderbird_mcp import snapshot
+from thunderbird_mcp import config, snapshot
 
 # Shared SELECT column list.
 _BASE_COLS = """
@@ -38,13 +40,16 @@ _BASE_COLS = """
 """
 
 
-def _con() -> sqlite3.Connection:
-    snapshot.ensure_fresh(max_age=900)
-    con = sqlite3.connect(
-        f"file:{snapshot.snapshot_path()}?mode=ro", uri=True, timeout=10
-    )
+def _con() -> closing[sqlite3.Connection]:
+    if os.environ.get("THUNDERBIRD_MCP_DIRECT_READ") == "1":
+        # Use SQLite's normal locking and WAL handling against the live index.
+        database_path = config.database_path()
+    else:
+        snapshot.ensure_fresh(max_age=900)
+        database_path = snapshot.snapshot_path()
+    con = sqlite3.connect(f"{database_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
     con.row_factory = sqlite3.Row
-    return con
+    return closing(con)
 
 
 def _us_to_iso(date_us: int | None) -> str | None:
@@ -66,13 +71,16 @@ def _iso_to_us(s: str) -> int:
 
 
 def _account_from_uri(uri: str | None) -> str | None:
-    """Extract the account email from a folder URI.
+    """Extract the decoded account username from a folder URI.
 
     e.g. ``imap://alice%40example.com@mail.example.com/INBOX`` -> ``alice@example.com``
     """
     if not uri:
         return None
-    parsed = urllib.parse.urlparse(uri)
+    try:
+        parsed = urllib.parse.urlparse(uri)
+    except ValueError:
+        return None
     if parsed.username:
         return urllib.parse.unquote(parsed.username)
     return None
@@ -105,11 +113,14 @@ def search(
     account: str | None = None,
     folder: str | None = None,
     limit: int = 20,
+    *,
+    count_only: bool = False,
 ) -> list[dict]:
     """Search messages by content, headers, date, account or folder.
 
     ``query`` matches subject + body + attachment names (LIKE ``%query%``).
-    Results are ordered most-recent-first.
+    Results are ordered most-recent-first. In count-only mode, return one
+    count record for all matches without selecting message fields.
     """
     where = ["m.deleted = 0"]
     params: list[Any] = []
@@ -130,10 +141,11 @@ def search(
         where.append("fl.name LIKE ?")
         params.append(f"%{folder}%")
     if account:
-        # The email is URL-encoded inside folderURI (alice@x -> alice%40x).
-        enc = urllib.parse.quote(account, safe="")
-        where.append("fl.folderURI LIKE ?")
-        params.append(f"%{enc}%")
+        where.append(
+            "m.folderID IN (SELECT id FROM folderLocations "
+            "WHERE account_from_uri(folderURI) = ? COLLATE NOCASE)"
+        )
+        params.append(account)
     if since:
         where.append("m.date >= ?")
         params.append(_iso_to_us(since))
@@ -142,17 +154,21 @@ def search(
         params.append(_iso_to_us(until))
 
     sql = f"""
-    SELECT {_BASE_COLS}
+    SELECT {'COUNT(*) AS count' if count_only else _BASE_COLS}
     FROM messages m
     JOIN messagesText_content mt ON mt.docid = m.id
     LEFT JOIN folderLocations fl ON fl.id = m.folderID
     WHERE {' AND '.join(where)}
-    ORDER BY m.date DESC
-    LIMIT ?
     """
-    params.append(int(limit))
+    if not count_only:
+        sql += " ORDER BY m.date DESC LIMIT ?"
+        params.append(int(limit))
 
     with _con() as con:
+        if account:
+            con.create_function("account_from_uri", 1, _account_from_uri, deterministic=True)
+        if count_only:
+            return [{"count": con.execute(sql, params).fetchone()["count"]}]
         return [_row_to_dict(r) for r in con.execute(sql, params).fetchall()]
 
 
@@ -182,7 +198,7 @@ def get_message(message_id: int, body_chars: int = 50_000) -> dict | None:
     FROM messages m
     JOIN messagesText_content mt ON mt.docid = m.id
     LEFT JOIN folderLocations fl ON fl.id = m.folderID
-    WHERE m.id = ?
+    WHERE m.id = ? AND m.deleted = 0
     """
     with _con() as con:
         r = con.execute(sql, [int(message_id)]).fetchone()

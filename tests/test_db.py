@@ -1,6 +1,7 @@
 """Query layer tested against a synthetic GLODA-shaped snapshot."""
 
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -97,6 +98,30 @@ def test_search_since_filter():
 
 def test_account_inferred_from_uri():
     assert db.search(query="shipment")[0]["account"] == "alice@example.com"
+
+
+def test_search_account_matches_username_only_and_counts_all_matches():
+    with closing(sqlite3.connect(snapshot.SNAPSHOT)) as con, con:
+        con.executemany(
+            "INSERT INTO folderLocations VALUES (?, ?, ?)",
+            [
+                (2, "mailbox://nobody@Local%20Folders/Sent-alice%40example.com", "Sent"),
+                (3, "imap://other-alice%40example.com@imap.example.com/INBOX", "Inbox"),
+                (4, "mailbox://short.user@pop.example.com/Inbox", "Inbox"),
+            ],
+        )
+        con.executemany(
+            "INSERT INTO messages VALUES (?, ?, 200, ?, NULL, 0)",
+            [(4, 2, _FEB), (5, 3, _FEB), (6, 4, _FEB)],
+        )
+        con.executemany(
+            "INSERT INTO messagesText_content (docid) VALUES (?)", [(4,), (5,), (6,)]
+        )
+
+    assert {hit["message_id"] for hit in db.search(account="Alice@Example.COM")} == {1, 2}
+    assert db.search(account="alice@example.com", limit=1, count_only=True) == [{"count": 2}]
+    assert db.search(account="short.user", count_only=True) == [{"count": 1}]
+    assert db.search(account="alice", count_only=True) == [{"count": 0}]
 
 
 def test_recent_by_address_both_directions():

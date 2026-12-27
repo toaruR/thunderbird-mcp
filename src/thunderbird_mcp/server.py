@@ -51,6 +51,7 @@ def tb_search(
     account: str | None = None,
     folder: str | None = None,
     limit: int = 20,
+    count_only: bool = False,
 ) -> list[dict]:
     """Search the Thunderbird index.
 
@@ -60,9 +61,11 @@ def tb_search(
         until: ISO date, inclusive.
         from_addr: filter by sender (substring of the From header).
         to_addr: filter by recipient (substring of To/Cc/Bcc).
-        account: account email (e.g. "alice@example.com"); filters by folder URI.
+        account: exact account username reported by tb_folders, matched
+            case-insensitively. This may be an email address.
         folder: folder name (e.g. "Inbox", "Sent").
-        limit: max results (default 20, keep <= 50).
+        limit: max results (default 20, keep <= 50); ignored for count_only.
+        count_only: return one record with the total match count and no message fields.
 
     Returns matches ordered newest-first, each with a 600-char body preview.
     Use tb_get_message for the full body.
@@ -76,6 +79,7 @@ def tb_search(
         account=account,
         folder=folder,
         limit=limit,
+        count_only=count_only,
     )
 
 
